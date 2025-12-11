@@ -32,6 +32,23 @@
           </div>
           <el-tag effect="dark" round color="#334155" style="border:none">共 {{ storyboards.length }} 个分镜</el-tag>
         </div>
+        
+        <!-- 小说名和章节号 -->
+        <div class="meta-inputs">
+          <div class="meta-item">
+            <span class="meta-label">小说名称</span>
+            <el-input v-model="novelName" placeholder="请输入小说名称" class="meta-input" />
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">章节号</span>
+            <el-input v-model="chapterNumber" class="meta-input chapter-num" />
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">process</span>
+            <el-input-number v-model="processCount" :min="1" :max="50" class="meta-input process-num" />
+          </div>
+        </div>
+        
         <div class="input-wrapper">
           <el-input
             v-model="chapterText"
@@ -73,6 +90,7 @@
             @delete="handleDelete"
             @regenerate="handleRegenerate"
             @confirm="handleConfirm"
+            @generateVoice="handleGenerateVoice"
           />
         </transition-group>
         
@@ -97,11 +115,17 @@ import StoryboardCard from './components/StoryboardCard.vue'
 import cozeApi from './api/coze'
 
 // 是否启用扣子 API（开发时可关闭，使用模拟数据）
-const USE_COZE_API = false
-
-const chapterText = ref('在一个宁静的小镇上，住着一位年轻的画家。她每天都会在河边写生，捕捉大自然的美丽。有一天，她遇到了一位神秘的旅人，他告诉她关于远方山脉中隐藏的秘密...')
-
+const USE_COZE_API = true
 const generating = ref(false)
+
+// 输入字段
+const novelName = ref('')
+const chapterNumber = ref('')
+const chapterText = ref('')
+const processCount = ref(1)
+
+// 当前分镜批次编号（用于整章配音）
+const voiceBatchNumber = ref(null)
 
 // 分镜数据
 const storyboards = ref([
@@ -161,23 +185,35 @@ const generateStoryboards = async () => {
   try {
     if (USE_COZE_API) {
       // 调用扣子工作流
-      const result = await cozeApi.splitStoryboards(chapterText.value)
+      const { storyboards: sbList, number } = await cozeApi.splitStoryboards({
+        chapter: chapterNumber.value,
+        input: chapterText.value,
+        novelName: novelName.value,
+        processCount: processCount.value,
+      })
+
+      // 保存本次分镜/配音批次编号，用于后续整章配音
+      voiceBatchNumber.value = number
       
-      // 处理返回的分镜数据
-      storyboards.value = result.map((item, index) => ({
+      // 处理返回的分镜数据（兼容多种格式）
+      storyboards.value = sbList.map((item, index) => ({
         id: Date.now() + index,
         number: index + 1,
-        character: item.character || '',
-        scene: item.scene || '',
-        voice: item.voice || '',
-        storyboard: item.storyboard || '',
+        // 兼容 role/character 字段
+        character: item.character || item.role || '',
+        // 兼容 scene_description/scene/image_prompt 字段
+        scene: item.scene || item.scene_description || item.image_prompt || '',
+        // 兼容 dialogue/voice/narration 字段
+        voice: item.voice || item.dialogue || item.narration || '',
+        // 兼容 subtitle/storyboard 字段
+        storyboard: item.storyboard || item.subtitle || '',
         img_url: item.img_url || '',
         video_url: item.video_url || '',
         mp3_url: item.mp3_url || '',
         status: 'pending'
       }))
       
-      ElMessage.success(`已拆分为 ${result.length} 个分镜`)
+      ElMessage.success(`已拆分为 ${sbList.length} 个分镜`)
     } else {
       // 模拟生成
       await new Promise(resolve => setTimeout(resolve, 1500))
@@ -234,6 +270,46 @@ const handleDelete = async (id) => {
     ElMessage.success('删除成功')
   } catch {
     // 取消
+  }
+}
+
+/**
+ * 生成整章配音，并将 mp3_url 映射到每条分镜
+ */
+const handleGenerateVoice = async () => {
+  // voiceBatchNumber 为 null 或 undefined 说明还没有调用过拆分工作流
+  if (voiceBatchNumber.value == null) {
+    ElMessage.warning('请先生成分镜')
+    return
+  }
+
+  try {
+    if (USE_COZE_API) {
+      const { voices, urls } = await cozeApi.generateVoice(voiceBatchNumber.value)
+
+      storyboards.value = storyboards.value.map((s, index) => {
+        const voiceItem = Array.isArray(voices) ? voices[index] : null
+        const mp3 = Array.isArray(urls) ? urls[index] : urls
+
+        return {
+          ...s,
+          // 如果工作流返回了更精确的台词文本，则覆盖原有 voice
+          voice: voiceItem && typeof voiceItem === 'object' ? (voiceItem.text || s.voice) : s.voice,
+          mp3_url: mp3 || s.mp3_url,
+        }
+      })
+
+      ElMessage.success('整章配音生成成功')
+    } else {
+      // 模拟：不调用实际接口
+      storyboards.value = storyboards.value.map(s => ({
+        ...s,
+        mp3_url: s.mp3_url || '',
+      }))
+    }
+  } catch (error) {
+    console.error('Generate voice error:', error)
+    ElMessage.error('配音生成失败: ' + error.message)
   }
 }
 
@@ -476,6 +552,63 @@ body {
   color: #a78bfa;
   font-size: 22px;
   filter: drop-shadow(0 0 8px rgba(167, 139, 250, 0.5));
+}
+
+/* Meta Inputs Styles */
+.meta-inputs {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+.meta-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.meta-item:first-child {
+  flex: 1;
+}
+
+.meta-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: #a78bfa;
+  white-space: nowrap;
+}
+
+.meta-input :deep(.el-input__wrapper) {
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(139, 92, 246, 0.15);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.meta-input :deep(.el-input__wrapper:focus-within) {
+  border-color: var(--primary-color);
+}
+
+.meta-input :deep(.el-input__inner) {
+  color: #e2e8f0;
+}
+
+.meta-input.chapter-num {
+  width: 80px;
+}
+
+.meta-input.process-num {
+  width: 120px;
+}
+
+.process-num :deep(.el-input-number) {
+  width: 100%;
+}
+
+.process-num :deep(.el-input__wrapper) {
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(139, 92, 246, 0.15);
+  box-shadow: none;
 }
 
 /* Chapter Input Styles */

@@ -59,7 +59,7 @@
             />
           </div>
           
-          <div class="info-item">
+        <div class="info-item">
             <div class="info-label">
               <el-icon><Microphone /></el-icon>
               <span>旁白配音</span>
@@ -73,16 +73,35 @@
               class="glass-input"
               resize="none"
             />
+            <el-button
+              size="small"
+              text
+              type="primary"
+              class="voice-btn"
+              @click="emit('generateVoice', props.data.id)"
+            >
+              生成配音
+            </el-button>
           </div>
         </div>
         
         <!-- 音频播放 -->
         <div class="audio-section glass-box" v-if="data.mp3_url">
-          <div class="audio-info">
+<div class="audio-info">
             <el-icon><Headset /></el-icon>
             <span>配音预览</span>
+            <el-button 
+              v-if="data.mp3_url"
+              size="small" 
+              text 
+              type="primary" 
+              class="audio-play-btn" 
+              @click="playAudio"
+            >
+              播放
+            </el-button>
           </div>
-          <audio :src="data.mp3_url" controls class="audio-player"></audio>
+          <audio ref="audioRef" :src="data.mp3_url" controls class="audio-player"></audio>
         </div>
       </div>
       
@@ -187,7 +206,7 @@
 </template>
 
 <script setup>
-import { reactive, watch } from 'vue'
+import { reactive, watch, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { 
   User, Place, Microphone, Picture, VideoCamera, 
@@ -201,13 +220,15 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['update', 'delete', 'regenerate', 'confirm'])
+const emit = defineEmits(['update', 'delete', 'regenerate', 'confirm', 'generateVoice'])
 
 const localData = reactive({
   character: props.data.character || '',
   scene: props.data.scene || '',
   voice: props.data.voice || ''
 })
+
+const audioRef = ref(null)
 
 const loading = reactive({
   image: false,
@@ -250,6 +271,17 @@ const handleUpload = (file, type) => {
 
 const previewImage = () => {
   window.open(props.data.img_url, '_blank')
+}
+
+const playAudio = () => {
+  if (audioRef.value) {
+    try {
+      audioRef.value.currentTime = 0
+      audioRef.value.play()
+    } catch (e) {
+      ElMessage.error('无法播放音频')
+    }
+  }
 }
 
 const confirmCard = () => {
@@ -413,6 +445,11 @@ const confirmCard = () => {
   color: #94a3b8;
 }
 
+.audio-play-btn {
+  margin-left: auto;
+  padding: 0 6px;
+}
+
 .audio-player {
   width: 100%;
   height: 32px;
@@ -553,6 +590,12 @@ const confirmCard = () => {
   color: #06b6d4;
   font-weight: 600;
   font-size: 14px;
+}
+
+.voice-btn {
+  align-self: flex-end;
+  margin-top: 4px;
+  padding: 0 6px;
 }
 
 .confirm-btn:not(:disabled):hover {

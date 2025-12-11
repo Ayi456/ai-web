@@ -5,11 +5,12 @@
 
 
 const COZE_CONFIG = {
-  // 扣子 API 基础地址
-  baseUrl: 'https://api.coze.cn',
+  // 扣子 API 基础地址（通过 Vite 代理）
+  baseUrl: '/api/coze',
   
   // 你的 Access Token（从扣子平台 → 个人设置 → API密钥 获取）
-  accessToken: '{{YOUR_COZE_ACCESS_TOKEN}}',
+  accessToken: 'pat_3TrREVtNM3bbV30R833YbGkTQ6qJYidHzef9up3HtcRWkOfz7fXvg5eVTT7yDBoh',
+  
   
   // Bot ID（如果使用 Bot 对话模式）
   botId: '{{YOUR_BOT_ID}}',
@@ -20,7 +21,7 @@ const COZE_CONFIG = {
 
 const WORKFLOW_IDS = {
   // 拆分分镜工作流：将章节文本拆分为多个分镜
-  splitStoryboards: '{{WORKFLOW_ID_SPLIT}}',
+  splitStoryboards: '7582407096806195242',
   
   // 图片生成工作流：根据人物/场景描述生成图片
   generateImage: '{{WORKFLOW_ID_IMAGE}}',
@@ -29,7 +30,7 @@ const WORKFLOW_IDS = {
   generateVideo: '{{WORKFLOW_ID_VIDEO}}',
   
   // 配音生成工作流：文本转语音
-  generateVoice: '{{WORKFLOW_ID_VOICE}}',
+  generateVoice: '7582490126498332682',
 }
 
 
@@ -40,7 +41,12 @@ const WORKFLOW_IDS = {
  * @returns {Promise<Object>} - 工作流输出
  */
 export async function runWorkflow(workflowId, params) {
-  console.log(`[扣子 API] 调用工作流: ${workflowId}`, params)
+  const requestBody = {
+    workflow_id: workflowId,
+    parameters: params,
+  }
+  console.log(`[扣子 API] 调用工作流: ${workflowId}`)
+  console.log('[扣子 API] 请求参数:', JSON.stringify(requestBody, null, 2))
   
   const response = await fetch(`${COZE_CONFIG.baseUrl}/v1/workflow/run`, {
     method: 'POST',
@@ -48,10 +54,7 @@ export async function runWorkflow(workflowId, params) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${COZE_CONFIG.accessToken}`,
     },
-    body: JSON.stringify({
-      workflow_id: workflowId,
-      parameters: params,
-    }),
+    body: JSON.stringify(requestBody),
   })
 
   if (!response.ok) {
@@ -67,34 +70,50 @@ export async function runWorkflow(workflowId, params) {
     throw new Error(data.msg || '工作流执行失败')
   }
 
-  return data.data
+  // data.data 可能是 JSON 字符串，需要解析
+  let result = data.data
+  if (typeof result === 'string') {
+    try {
+      result = JSON.parse(result)
+    } catch (e) {
+      console.error('[扣子 API] 解析数据失败:', e)
+    }
+  }
+  
+  return result
 }
 
 /**
  * AI 拆分分镜
  * 
  * 工作流输入：
- *   - chapter_text: 章节文本
+ *   - chapter: 章节号
+ *   - input: 章节文本
+ *   - novel_name: 小说名
  * 
  * 工作流输出格式：
  *   {
- *     "storyboards": [
- *       { "number": 1, "character": "...", "scene": "...", "voice": "..." }
- *     ]
+ *     "output": [ ...分镜数组... ],
+ *     "number": 17
  *   }
  * 
- * @param {string} chapterText - 章节文本
- * @returns {Promise<Array>} - 分镜列表
+ * @param {Object} params - 输入参数
+ * @param {string} params.chapter - 章节号
+ * @param {string} params.input - 章节文本
+ * @param {string} params.novelName - 小说名
+ * @returns {Promise<{storyboards: Array, number: number|null}>}
  */
-export async function splitStoryboards(chapterText) {
+export async function splitStoryboards({ chapter, input, novelName, processCount = 20 }) {
   const result = await runWorkflow(WORKFLOW_IDS.splitStoryboards, {
-    chapter_text: chapterText,
+    chapter: String(chapter || '1'),
+    input: String(input || ''),
+    novel_name: String(novelName || ''),
+    process: parseInt(processCount, 10) || 20,
   })
 
-  // 根据你的工作流输出格式解析
-  // 如果返回的是字符串，需要 JSON.parse
+  // result 形如 { output: [...], number: 17 }
   let storyboards = result.storyboards || result.output || result
-  
+
   if (typeof storyboards === 'string') {
     try {
       storyboards = JSON.parse(storyboards)
@@ -103,8 +122,12 @@ export async function splitStoryboards(chapterText) {
       throw new Error('分镜数据格式错误')
     }
   }
-  
-  return Array.isArray(storyboards) ? storyboards : []
+
+  return {
+    storyboards: Array.isArray(storyboards) ? storyboards : [],
+    // number 可能是 int 或 string，这里统一转成数字
+    number: result && result.number != null ? Number(result.number) : null,
+  }
 }
 
 /**
@@ -157,26 +180,47 @@ export async function regenerateVideo(params) {
 }
 
 /**
- * 生成配音
+ * 生成整章配音
  * 
  * 工作流输入：
- *   - text: 配音文本
- *   - voice_type: 音色类型
+ *   - input: Integer 类型，用于指定本次分镜/配音批次编号（例如 17）
  * 
  * 工作流输出：
- *   { "mp3_url": "https://..." }
+ *   {
+ *     "voice": "[ {...}, {...} ]",   // 或已解析的数组
+ *     "mp3_url": "[ "url1", "url2" ]" // 或已解析的数组
+ *   }
  * 
- * @param {string} text - 配音文本
- * @param {string} voiceType - 音色类型
- * @returns {Promise<string>} - 音频 URL
+ * @param {number} batchNumber - 分镜批次编号（number 输出变量）
+ * @returns {Promise<{voices: any, urls: any}>}
  */
-export async function generateVoice(text, voiceType = 'female_gentle') {
+export async function generateVoice(batchNumber) {
   const result = await runWorkflow(WORKFLOW_IDS.generateVoice, {
-    text: text,
-    voice_type: voiceType,
+    // 对应配音工作流开始节点中的 int 类型 input 变量
+    input: Number(batchNumber) || 1,
   })
 
-  return result.mp3_url || result.audio_url || result.url || ''
+  let voices = result.voice || result.voices
+  // mp3 链接可能在 mp3_url / audio_url / urls / url / output 字段里
+  let urls = result.mp3_url || result.audio_url || result.urls || result.url || result.output
+
+  if (typeof voices === 'string') {
+    try {
+      voices = JSON.parse(voices)
+    } catch (e) {
+      console.error('解析 voice 字段失败:', e)
+    }
+  }
+
+  if (typeof urls === 'string') {
+    try {
+      urls = JSON.parse(urls)
+    } catch (e) {
+      // 如果不是 JSON 数组，就保留原始字符串（可能是单个 URL）
+    }
+  }
+
+  return { voices, urls }
 }
 
 /**
